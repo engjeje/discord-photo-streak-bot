@@ -9,6 +9,12 @@ from discord.ext import commands
 
 TOKEN = os.getenv('DISCORD_TOKEN', '').strip()
 TARGET_CHANNEL_IDS = {1397093836865671319}
+VIDEO_CHANNEL_ID = 1397093774915665990
+VIDEO_EMOJIS = (
+    '<a:1ggBun_j:1516904182937026661>',
+    '<a:freakedcat_j:1526946817168642130>',
+    '<:6yayJuni_jNF2U:1500662911394254910>',
+)
 TZ = ZoneInfo(os.getenv('TIMEZONE_NAME', 'Asia/Riyadh'))
 PREFIX = os.getenv('PREFIX', '!')
 DATA_FILE = Path(os.getenv('STREAK_DATA_FILE', 'streaks.json'))
@@ -129,7 +135,7 @@ async def send_streak_guide(member):
         '୨୧ Welcome to our little diary ♡',
         'Your diary streak has officially started! Here is a little guide to help you keep it glowing.'
     )
-    e.add_field(name='♡ How it works', value='Share a photo or video in the diary every day. Your first upload counts as one streak day; extra uploads get reactions but do not add days. Days reset at midnight, Riyadh time (UTC+3).', inline=False)
+    e.add_field(name='♡ How it works', value='Share a photo or video in #pictures-diary every day. Your first upload counts as one streak day; extra uploads get reactions but do not add days. Days reset at midnight, Riyadh time (UTC+3).', inline=False)
     e.add_field(name='♡ Missed a day?', value='If you miss a full day, your streak breaks. Use `!restore` in #pictures-diary within 48 hours of the break to recover your streak. You get one restore per calendar month, renewed on the first day of each month. Share a photo or video that day to keep going!', inline=False)
     e.add_field(name='♡ Your commands', value='`!streak` — View your current streak, personal best, last counted day and remaining restore.\n`!leaderboard` or `!lb` — See our top streak stars.\n`!restore` — Recover your own eligible streak in #pictures-diary.', inline=False)
     e.add_field(name='♡ A little promise', value='This guide is a one-time message. Bemo will not send you streak reminders or other automatic DMs.', inline=False)
@@ -142,6 +148,7 @@ async def send_streak_guide(member):
 @bot.event
 async def on_ready():
     print(f'Logged in as {bot.user}; watching {sorted(TARGET_CHANNEL_IDS)}')
+    print(f'Video reactions channel: {VIDEO_CHANNEL_ID}')
     print(f'Data file: {DATA_FILE.resolve()}')
     await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name='our little diary ♡'))
 
@@ -150,6 +157,13 @@ async def on_ready():
 async def on_message(message):
     if message.author.bot or message.guild is None:
         return
+    if message.channel.id == VIDEO_CHANNEL_ID and any(is_media(a) for a in message.attachments):
+        for emoji in VIDEO_EMOJIS:
+            try:
+                await message.add_reaction(discord.PartialEmoji.from_str(emoji))
+            except discord.HTTPException as exc:
+                print(f'Video reaction failed: {emoji}: {exc}')
+
     if message.channel.id in TARGET_CHANNEL_IDS and any(is_media(a) for a in message.attachments):
         data = load_data()
         r = get_record(data, message.author.id)
@@ -195,7 +209,7 @@ async def streak(ctx, member: discord.Member | None = None):
 @bot.command(name='restore')
 @commands.guild_only()
 async def restore(ctx):
-    if ctx.channel.id not in TARGET_CHANNEL_IDS or 'pictures-diary' not in ctx.channel.name.lower():
+    if ctx.channel.id not in TARGET_CHANNEL_IDS:
         await ctx.send('♡ Please use !restore in pictures-diary.')
         return
     data = load_data()
