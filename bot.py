@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands
 
 TOKEN = os.getenv('DISCORD_TOKEN', '').strip()
-TARGET_CHANNEL_IDS = {1397093836865671319, 1488315991178874880}
+TARGET_CHANNEL_IDS = {1397093836865671319}
 TZ = ZoneInfo(os.getenv('TIMEZONE_NAME', 'Asia/Riyadh'))
 PREFIX = os.getenv('PREFIX', '!')
 DATA_FILE = Path(os.getenv('STREAK_DATA_FILE', 'streaks.json'))
