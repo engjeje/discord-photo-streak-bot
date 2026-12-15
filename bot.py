@@ -243,7 +243,51 @@ async def leaderboard(ctx):
     await ctx.send(embed=embed('୨୧ Our Little Streak Stars ♡', '\n\n'.join(lines) or 'No little streaks recorded yet!'))
 
 
+import asyncio
+import logging
+
+
+async def main():
+    logging.basicConfig(level=logging.INFO)
+    pool = None
+    synced = False
+
+    async with bot:
+        try:
+            from music import Music
+            from music_pool import MusicPool, HOME_CHANNEL
+
+            pool = MusicPool(bot)
+            await bot.add_cog(Music(bot, pool))
+
+            async def music_ready():
+                nonlocal synced
+                pool.start()
+
+                if not synced:
+                    home = bot.get_channel(HOME_CHANNEL)
+                    if home is not None:
+                        try:
+                            bot.tree.copy_global_to(guild=home.guild)
+                            await bot.tree.sync(guild=home.guild)
+                            synced = True
+                            print("Bemos music commands ready.")
+                        except Exception:
+                            logging.exception("Music command sync failed")
+
+            bot.add_listener(music_ready, "on_ready")
+
+        except Exception:
+            logging.exception("Music setup failed; streak system remains active")
+
+        try:
+            await bot.start(TOKEN)
+        finally:
+            if pool is not None:
+                await pool.close()
+
+
 if __name__ == '__main__':
     if not TOKEN:
         raise RuntimeError('DISCORD_TOKEN is missing.')
-    bot.run(TOKEN)
+    asyncio.run(main())
