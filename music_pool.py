@@ -5,6 +5,7 @@ import logging
 import os
 import time
 
+import aiohttp
 import discord
 import wavelink
 
@@ -66,7 +67,7 @@ class MusicPool:
         return None
 
     async def _maintain_node(self, client, index):
-        # Each Discord identity needs its OWN Lavalink session, even on the same host.
+        # Each Discord identity needs its own Lavalink session.
         await client.wait_until_ready()
         host = os.getenv('LAVALINK_HOST', '').strip()
         password = os.getenv('LAVALINK_PASSWORD', '')
@@ -76,37 +77,64 @@ class MusicPool:
             log.warning('Music engine missing settings or TLS; streak bot remains active')
             return
         uri = f'https://{host}:{port}'
+        delay = 60
+        # Stagger workers to avoid a burst of requests to a shared node.
+        await asyncio.sleep((index - 1) * 5)
         while not client.is_closed():
-            node = self.nodes.get(client)
-            if node is None:
-                node = wavelink.Node(identifier=f'bemos-{index}', uri=uri,
-                                     password=password, client=client, retries=3,
-                                     inactive_player_timeout=None,
-                                     inactive_channel_tokens=None)
-                self.nodes[client] = node
-                try:
-                    await asyncio.wait_for(wavelink.Pool.connect(nodes=[node], client=client), 30)
-                    log.info('Music node %s: %s', index, node.status.name)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log.warning('Music node %s failed: %s', index, type(exc).__name__)
+            node = None
+            try:
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=15, connect=10)
+                ) as session:
                     try:
-                        await node.close(eject=True)
-                    except Exception:
-                        pass
-                    self.nodes.pop(client, None)
-            elif node.status == wavelink.NodeStatus.DISCONNECTED:
-                # Allow Wavelink's own reconnect mechanism to finish first.
-                await asyncio.sleep(45)
-                if node.status == wavelink.NodeStatus.DISCONNECTED:
-                    async with self.lock:
-                        try:
-                            await node.close(eject=True)
-                        except Exception:
-                            pass
+                        # Read-only REST check before opening the WebSocket.
+                        async with session.get(f'{uri}/v4/info',
+                                               headers={'Authorization': password},
+                                               allow_redirects=False) as response:
+                            if response.status != 200:
+                                raise RuntimeError(f'Lavalink REST HTTP {response.status}')
+                            info = await response.json()
+                            version = info.get('version', {}).get('semver', 'unknown')
+                            log.info('Music node %s REST OK: Lavalink %s', index, version)
+                        node = wavelink.Node(identifier=f'bemos-{index}', uri=uri,
+                                             password=password, client=client,
+                                             session=session, retries=2,
+                                             inactive_player_timeout=None,
+                                             inactive_channel_tokens=None)
+                        self.nodes[client] = node
+                        await asyncio.wait_for(wavelink.Pool.connect(nodes=[node], client=client), 45)
+                        # Ready is asynchronous; give the WebSocket handshake time to finish.
+                        for _ in range(15):
+                            if node.status == wavelink.NodeStatus.CONNECTED:
+                                break
+                            await asyncio.sleep(1)
+                        if node.status != wavelink.NodeStatus.CONNECTED:
+                            raise RuntimeError(f'WebSocket {node.status.name}')
+                        log.info('Music node %s: CONNECTED', index)
+                        delay = 60
+                        while not client.is_closed():
+                            await asyncio.sleep(20)
+                            if node.status != wavelink.NodeStatus.CONNECTED:
+                                # Let Wavelink attempt recovery before replacing the session.
+                                await asyncio.sleep(45)
+                                if node.status != wavelink.NodeStatus.CONNECTED:
+                                    raise RuntimeError(f'WebSocket {node.status.name}')
+                    finally:
                         self.nodes.pop(client, None)
-            await asyncio.sleep(20)
+                        if node is not None:
+                            try:
+                                await node.close(eject=True)
+                            except Exception as exc:
+                                log.warning('Music node %s cleanup: %s', index, type(exc).__name__)
+                        # The async context closes the HTTP session even on timeout.
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning('Music node %s failed: %s (%s); retry in %ss',
+                            index, type(exc).__name__, exc, delay)
+            if not client.is_closed():
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 300)
 
     def in_channel(self, channel_id):
         for client in self.clients:
