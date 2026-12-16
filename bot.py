@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from pathlib import Path
 from datetime import datetime, timedelta, time, date
@@ -28,6 +29,7 @@ COLOR = 0xF4B8D0
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, allowed_mentions=discord.AllowedMentions.none())
+legacy_commands_synced = False
 
 
 def load_data():
@@ -147,10 +149,23 @@ async def send_streak_guide(member):
 
 @bot.event
 async def on_ready():
+    global legacy_commands_synced
     print(f'Logged in as {bot.user}; watching {sorted(TARGET_CHANNEL_IDS)}')
     print(f'Video reactions channel: {VIDEO_CHANNEL_ID}')
     print(f'Data file: {DATA_FILE.resolve()}')
     await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.watching, name='our little diary ♡'))
+
+    # Remove the obsolete guild slash commands registered by the old music cog.
+    # This bot has no slash commands; the separate music applications are unaffected.
+    if not legacy_commands_synced:
+        diary_channel = bot.get_channel(next(iter(TARGET_CHANNEL_IDS)))
+        if diary_channel is not None:
+            try:
+                await bot.tree.sync(guild=diary_channel.guild)
+                legacy_commands_synced = True
+                print('Legacy music slash commands cleared.')
+            except discord.HTTPException:
+                logging.exception('Could not clear legacy slash commands; streak system remains active.')
 
 
 @bot.event
@@ -243,51 +258,7 @@ async def leaderboard(ctx):
     await ctx.send(embed=embed('୨୧ Our Little Streak Stars ♡', '\n\n'.join(lines) or 'No little streaks recorded yet!'))
 
 
-import asyncio
-import logging
-
-
-async def main():
-    logging.basicConfig(level=logging.INFO)
-    pool = None
-    synced = False
-
-    async with bot:
-        try:
-            from music import Music
-            from music_pool import MusicPool, HOME_CHANNEL
-
-            pool = MusicPool(bot)
-            await bot.add_cog(Music(bot, pool))
-
-            async def music_ready():
-                nonlocal synced
-                pool.start()
-
-                if not synced:
-                    home = bot.get_channel(HOME_CHANNEL)
-                    if home is not None:
-                        try:
-                            bot.tree.copy_global_to(guild=home.guild)
-                            await bot.tree.sync(guild=home.guild)
-                            synced = True
-                            print("Bemos music commands ready.")
-                        except Exception:
-                            logging.exception("Music command sync failed")
-
-            bot.add_listener(music_ready, "on_ready")
-
-        except Exception:
-            logging.exception("Music setup failed; streak system remains active")
-
-        try:
-            await bot.start(TOKEN)
-        finally:
-            if pool is not None:
-                await pool.close()
-
-
 if __name__ == '__main__':
     if not TOKEN:
         raise RuntimeError('DISCORD_TOKEN is missing.')
-    asyncio.run(main())
+    bot.run(TOKEN, log_level=logging.INFO)
